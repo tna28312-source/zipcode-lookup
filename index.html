@@ -619,12 +619,14 @@
   // ============================================================
   // ★★★ APIキーをここに記載してください ★★★
   //
-  // 楽天ウェブサービス ( https://webservice.rakuten.co.jp/ ) で
-  // アプリを登録すると取得できます。
+  // Google Cloud Console ( https://console.cloud.google.com/ ) で
+  // Maps JavaScript API と Places API を有効化して取得してください。
   // ============================================================
-  const RAKUTEN_APP_ID     = '783a64a0-ede3-44a2-9fa7-f8d0fb66179c';  // applicationId
-  const RAKUTEN_ACCESS_KEY = 'pk_DRr8qAvWsJlCs64Kw3QS0fwrUwFGsCXgNkRXcMZ7qhJ';        // accessKey
+  const GOOGLE_MAPS_KEY = 'AIzaSyAr27Ho9_vji5ZFylBXL-u-y-LXikWh9ww';
   // ============================================================
+
+  let googleMapsReady = false;
+  window.initGoogleMaps = function() { googleMapsReady = true; };
 
   const input         = document.getElementById('zipInput');
   const resultArea    = document.getElementById('resultArea');
@@ -730,69 +732,58 @@
   }
 
   // ─────────────────────────────────────────
-  // ③ 楽天トラベルAPI: 緯度経度 → 付近のホテル一覧
-  //    エンドポイント: SimpleHotelSearch（緯度経度で周辺施設を検索）
-  //    ドキュメント: https://webservice.rakuten.co.jp/documentation/simple-hotel-search
+  // ③ Google Places API: 緯度経度 → 付近のホテル一覧
   // ─────────────────────────────────────────
   async function fetchHotels(lat, lng) {
     showHotelLoading();
 
-    const params = new URLSearchParams({
-      applicationId: RAKUTEN_APP_ID,
-      accessKey:     RAKUTEN_ACCESS_KEY,
-      format:        'json',
-      latitude:      lat,      // 世界測地系（WGS84）の緯度
-      longitude:     lng,      // 世界測地系（WGS84）の経度
-      searchRadius:  1,        // 検索半径（km）。最大3
-      hits:          10,       // 取得件数。最大30
-      datumType:     1,        // 1=世界測地系で渡す
-      responseType:  'middle', // small/middle/large
-    });
-
-    const url = `https://app.rakuten.co.jp/services/api/Travel/SimpleHotelSearch/20170426?${params}`;
-
-    try {
-      const res = await fetch(url);
-      const data = await res.json();
-
-      if (data.error) {
-        showHotelError(`楽天トラベルAPIエラー: ${data.error_description || data.error}`);
-        return;
-      }
-
-      const hotels = data.hotels;
-      if (!hotels || hotels.length === 0) {
-        showHotelNone();
-        return;
-      }
-
-      renderHotels(hotels);
-    } catch (e) {
-      showHotelError('ホテル情報の取得に失敗しました。\nAPIキーと「許可されたWebサイト」の設定をご確認ください。');
+    // Maps APIの読み込みを最大10秒待つ
+    let waited = 0;
+    while (!googleMapsReady && waited < 10000) {
+      await new Promise(r => setTimeout(r, 100));
+      waited += 100;
     }
+    if (!googleMapsReady) {
+      showHotelError('Google Maps APIの読み込みに失敗しました。\nAPIキーをご確認ください。');
+      return;
+    }
+
+    const location = new google.maps.LatLng(lat, lng);
+    const service  = new google.maps.places.PlacesService(document.createElement('div'));
+
+    service.nearbySearch({
+      location: location,
+      radius:   1000,   // 検索半径（メートル）
+      type:     'lodging',
+    }, (results, status) => {
+      if (status === google.maps.places.PlacesServiceStatus.OK && results.length > 0) {
+        renderHotels(results.slice(0, 10));
+      } else if (status === google.maps.places.PlacesServiceStatus.ZERO_RESULTS) {
+        showHotelNone();
+      } else {
+        showHotelError(`Google Places APIエラー: ${status}`);
+      }
+    });
   }
 
   // ホテル一覧をHTMLとして描画
-  function renderHotels(hotels) {
-    hotelCount.textContent = `${hotels.length}件`;
-    hotelList.innerHTML = hotels.map(h => {
-      const b = h.hotel[0].hotelBasicInfo;
-
-      const name      = b.hotelName      || '';
-      const addr      = (b.address1 || '') + (b.address2 || '');
-      const price     = b.hotelMinCharge
-                          ? `¥${Number(b.hotelMinCharge).toLocaleString()}〜`
-                          : '';
-      const reviewAvg = b.reviewAverage  ? `★ ${b.reviewAverage}` : '';
-      const station   = b.nearestStation ? `${b.nearestStation}駅周辺` : '';
-      const thumb     = b.hotelThumbnailUrl || '';
-      const pageUrl   = b.hotelInformationUrl || '#';
+  function renderHotels(places) {
+    hotelCount.textContent = `${places.length}件`;
+    hotelList.innerHTML = places.map(place => {
+      const name     = place.name     || '';
+      const addr     = place.vicinity || '';
+      const rating   = place.rating   ? `★ ${place.rating}` : '';
+      const reviews  = place.user_ratings_total ? `(${place.user_ratings_total}件)` : '';
+      const thumb    = place.photos && place.photos.length > 0
+                         ? place.photos[0].getUrl({ maxWidth: 100, maxHeight: 100 })
+                         : '';
+      const mapsUrl  = `https://www.google.com/maps/place/?q=place_id:${place.place_id}`;
 
       return `
         <div class="hotel-card">
           <div class="hotel-thumb">
             ${thumb
-              ? `<img src="${thumb}" alt="${escapeHtml(name)}" loading="lazy">`
+              ? `<img src="${escapeHtml(thumb)}" alt="${escapeHtml(name)}" loading="lazy">`
               : `<div class="hotel-thumb-placeholder">🏨</div>`
             }
           </div>
@@ -800,12 +791,11 @@
             <div class="hotel-name">${escapeHtml(name)}</div>
             <div class="hotel-address">${escapeHtml(addr)}</div>
             <div class="hotel-meta">
-              ${price     ? `<span class="hotel-price">${escapeHtml(price)}</span>` : ''}
-              ${reviewAvg ? `<span class="hotel-review">${escapeHtml(reviewAvg)}</span>` : ''}
-              ${station   ? `<span class="hotel-station">${escapeHtml(station)}</span>` : ''}
+              ${rating  ? `<span class="hotel-review">${escapeHtml(rating)}</span>`  : ''}
+              ${reviews ? `<span class="hotel-station">${escapeHtml(reviews)}</span>` : ''}
             </div>
           </div>
-          <a class="hotel-link" href="${pageUrl}" target="_blank" rel="noopener">詳細 →</a>
+          <a class="hotel-link" href="${mapsUrl}" target="_blank" rel="noopener">詳細 →</a>
         </div>
       `;
     }).join('');
@@ -935,5 +925,6 @@
     return String(str).replace(/'/g, "\\'");
   }
 </script>
+<script async src="https://maps.googleapis.com/maps/api/js?key=AIzaSyAr27Ho9_vji5ZFylBXL-u-y-LXikWh9ww&libraries=places&callback=initGoogleMaps"></script>
 </body>
 </html>
